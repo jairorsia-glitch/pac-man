@@ -238,6 +238,7 @@
 
     <div class="controls">
       <button id="pause-button" class="secondary" type="button">Pausar</button>
+      <button id="sound-button" class="secondary" type="button" aria-pressed="true">Som: ligado</button>
       <button id="restart-button" class="secondary" type="button">Reiniciar</button>
     </div>
 
@@ -248,7 +249,7 @@
       <button type="button" data-direction="right" aria-label="Direita">→</button>
     </div>
 
-    <p class="help">Setas ou WASD para mover · Espaço ou P para pausar · Enter para começar</p>
+    <p class="help">Setas ou WASD para mover · Espaço ou P para pausar · M para som · Enter para começar</p>
   </main>
 
   <script>
@@ -266,6 +267,7 @@
       const overlayText = document.getElementById('overlay-text');
       const startButton = document.getElementById('start-button');
       const pauseButton = document.getElementById('pause-button');
+      const soundButton = document.getElementById('sound-button');
       const restartButton = document.getElementById('restart-button');
 
       const TILE = 32;
@@ -348,6 +350,8 @@
       let readyMessage = 'PRONTO!';
       let levelCompletePending = false;
       let lastTime = 0;
+      let audioContext = null;
+      let soundEnabled = true;
 
       try {
         highScore = Number(localStorage.getItem('pacman-high-score')) || 0;
@@ -462,7 +466,77 @@
         overlay.classList.add('hidden');
       }
 
+      function ensureAudio() {
+        if (!soundEnabled) return null;
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return null;
+        if (!audioContext) audioContext = new AudioContextClass();
+        if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+        return audioContext;
+      }
+
+      function playTone(frequency, duration, type = 'square', volume = 0.04, delay = 0, endFrequency = 0) {
+        if (!soundEnabled) return;
+        const audio = ensureAudio();
+        if (!audio) return;
+        const start = audio.currentTime + delay;
+        const oscillator = audio.createOscillator();
+        const gain = audio.createGain();
+        oscillator.type = type;
+        oscillator.frequency.setValueAtTime(frequency, start);
+        if (endFrequency) oscillator.frequency.exponentialRampToValueAtTime(endFrequency, start + duration);
+        gain.gain.setValueAtTime(volume, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+        oscillator.connect(gain);
+        gain.connect(audio.destination);
+        oscillator.start(start);
+        oscillator.stop(start + duration);
+      }
+
+      function playPelletSound() {
+        playTone(620, 0.06, 'square', 0.025);
+      }
+
+      function playPowerPelletSound() {
+        playTone(220, 0.35, 'sawtooth', 0.05, 0, 880);
+      }
+
+      function playGhostSound(chain) {
+        const frequency = 440 * (2 ** (chain / 12));
+        playTone(frequency, 0.12, 'square', 0.05);
+        playTone(frequency * 1.5, 0.18, 'square', 0.05, 0.1);
+      }
+
+      function playLifeLostSound() {
+        playTone(400, 0.55, 'sawtooth', 0.06, 0, 80);
+      }
+
+      function playGameOverSound() {
+        [392, 330, 262, 196].forEach((frequency, index) => {
+          playTone(frequency, 0.18, 'sawtooth', 0.05, index * 0.16);
+        });
+      }
+
+      function playLevelCompleteSound() {
+        [523, 659, 784, 1047].forEach((frequency, index) => {
+          playTone(frequency, 0.12, 'square', 0.04, index * 0.12);
+        });
+      }
+
+      function toggleSound() {
+        soundEnabled = !soundEnabled;
+        soundButton.textContent = soundEnabled ? 'Som: ligado' : 'Som: desligado';
+        soundButton.setAttribute('aria-pressed', String(soundEnabled));
+        if (soundEnabled) {
+          ensureAudio();
+          playTone(660, 0.08, 'square', 0.04);
+        } else if (audioContext) {
+          audioContext.suspend().catch(() => {});
+        }
+      }
+
       function startGame() {
+        ensureAudio();
         score = 0;
         lives = 3;
         level = 1;
@@ -574,8 +648,10 @@
           frightenedTimer = 7;
           ghostChain = 0;
           addScore(50);
+          playPowerPelletSound();
         } else {
           addScore(10);
+          playPelletSound();
         }
         if (pellets.size === 0) levelCompletePending = true;
       }
@@ -622,6 +698,7 @@
       }
 
       function eatGhost(ghost) {
+        playGhostSound(ghostChain);
         addScore(200 * (2 ** ghostChain));
         ghostChain += 1;
         ghost.eaten = true;
@@ -638,7 +715,9 @@
           state = 'gameover';
           pauseButton.textContent = 'Pausar';
           showOverlay('FIM DE JOGO', `Sua pontuação foi ${score}. Tente novamente!`, 'Jogar novamente');
+          playGameOverSound();
         } else {
+          playLifeLostSound();
           resetPositions();
           readyMessage = 'PRONTO!';
           readyTimer = 1.5;
@@ -666,6 +745,7 @@
         levelCompletePending = false;
         level += 1;
         addScore(500);
+        playLevelCompleteSound();
         frightenedTimer = 0;
         ghostChain = 0;
         resetPellets();
@@ -821,6 +901,7 @@
       }
 
       function queueDirection(dir) {
+        ensureAudio();
         if (state === 'menu' || state === 'gameover') startGame();
         if (state === 'paused') return;
         player.nextDir = dir;
@@ -842,6 +923,9 @@
         if (keyDirections[key]) {
           event.preventDefault();
           queueDirection(keyDirections[key]);
+        } else if (key === 'm') {
+          event.preventDefault();
+          toggleSound();
         } else if (event.code === 'Space' || key === 'p') {
           event.preventDefault();
           togglePause();
@@ -866,6 +950,7 @@
         else startGame();
       });
       pauseButton.addEventListener('click', togglePause);
+      soundButton.addEventListener('click', toggleSound);
       restartButton.addEventListener('click', startGame);
 
       resetPellets();
